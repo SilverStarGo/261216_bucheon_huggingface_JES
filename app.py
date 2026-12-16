@@ -145,12 +145,12 @@ def with_fallback(tries):
     raise last_error
 
 
-def ask_llm(clients, system, user_msg):
+def ask_llm(clients, messages):
     """LLM_MODEL 로 묻고, 안 되면 예비 토큰 → FALLBACK_LLM_MODEL 순서로 대체"""
     def call(client, model):
         res = client.chat.completions.create(
             model=model,
-            messages=[{"role": "system", "content": system}, {"role": "user", "content": user_msg}],
+            messages=messages,
             max_tokens=MAX_TOKENS,
             temperature=0.7,
         )
@@ -188,7 +188,11 @@ def make_plan(clients, room, style, color, budget, wish):
         f"예산: {budget:,}원\n"
         f"추가 요청: {wish or '없음'}"
     )
-    return ask_llm(clients, SYSTEM_PROMPT, user_msg)
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT},   # 챗봇에게 주는 지침 (3번)
+        {"role": "user", "content": user_msg},
+    ]
+    return ask_llm(clients, messages)
 
 
 # 9. 추가 질문 → 이미지를 보여 주고 수정 계획 받기
