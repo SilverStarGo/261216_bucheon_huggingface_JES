@@ -79,7 +79,7 @@ ROOMS = ["거실", "침실", "원룸 자취방", "서재·작업실", "주방", 
 STYLES = {
     "🌿 북유럽": "Scandinavian",
     "⬜ 미니멀": "minimalist",
-    "🪵 내추럴 우드": "natural wood, japandi",
+    "🌳 내추럴 우드": "natural wood, japandi",
     "🏙️ 모던": "modern contemporary",
     "📻 빈티지": "vintage retro",
     "🏭 인더스트리얼": "industrial loft, exposed brick and metal",
@@ -195,7 +195,7 @@ def show_error(e):
 def show_details(r):
     left, right = st.columns([1, 2])
     with left:
-        st.markdown("**🎨 컬러 팔레트**")
+        st.markdown("<div class='section-title'>🎨 컬러 팔레트</div>", unsafe_allow_html=True)
         for c in r["plan"].get("colors", []):
             st.markdown(
                 f"<div style='display:flex;align-items:center;gap:8px;margin:4px 0'>"
@@ -204,7 +204,7 @@ def show_details(r):
                 unsafe_allow_html=True,
             )
     with right:
-        st.markdown("**🛒 추천 쇼핑 리스트**" + (" (수정 반영)" if len(r["steps"]) > 1 else ""))
+        st.markdown("<div class='section-title'>🛒 추천 쇼핑 리스트" + (" (수정 반영)" if len(r["steps"]) > 1 else "") + "</div>", unsafe_allow_html=True)
         rows = [{"물건": i["name"], "예상 가격": f"{int(i['price']):,}원", "고르는 팁": i["tip"]} for i in r["items"]]
         st.dataframe(rows, hide_index=True, width="stretch")
         total = sum(int(i["price"]) for i in r["items"])
@@ -214,15 +214,19 @@ def show_details(r):
         if total > r["budget"]:
             st.warning(f"⚠️ 예산을 {total - r['budget']:,}원 넘었어요. 아래 입력창에 **\"예산 안으로 더 저렴하게 바꿔줘\"** 라고 요청해 보세요.")
 
-    st.markdown("**💡 꾸미기 팁**")
+    st.markdown("<div class='section-title'>💡 꾸미기 팁</div>", unsafe_allow_html=True)
     for t in r["plan"].get("tips", []):
         st.markdown(f"- {t}")
 
 
 # 13. 지금 방 하나를 화면에 그리기 (원본 → 수정 1 → 수정 2 … 를 대화처럼)
 def show_room(r, room_no):
-    st.subheader(f"🏠 {r['plan']['title']}")
-    st.caption(f"{r['room']} · {r['style']} · {r['color']} · 예산 {r['budget']:,}원 · {r['time']}")
+    tags = [r["room"], r["style"], r["color"], f"예산 {r['budget']:,}원", r["time"]]
+    st.markdown(
+        f"<div class='room-title'>🏠 {html.escape(str(r['plan']['title']))}</div>"
+        f"<div class='room-tags'>{''.join(f'<span>{html.escape(t)}</span>' for t in tags)}</div>",
+        unsafe_allow_html=True,
+    )
     st.write(r["plan"]["concept"])
 
     for n, step in enumerate(r["steps"]):
@@ -243,7 +247,7 @@ def show_room(r, room_no):
     # 수정을 했으면 처음과 지금을 나란히 비교
     images = [s for s in r["steps"] if s["image"] is not None]
     if len(images) > 1:
-        st.markdown("**🔍 처음 vs 지금**")
+        st.markdown("<div class='section-title'>🔍 처음 vs 지금</div>", unsafe_allow_html=True)
         a, b = st.columns(2)
         a.image(images[0]["image"], caption="처음", width="stretch")
         b.image(images[-1]["image"], caption=images[-1]["label"], width="stretch")
@@ -251,26 +255,106 @@ def show_room(r, room_no):
     show_details(r)
 
 
-# 13-1. 로딩 카드 (파이썬이 AI 대답을 기다리는 동안에도 브라우저의 CSS 애니메이션은 계속 움직임)
-LOADER_CSS = """
+# 13-1. 화면 꾸미기 (따뜻한 인테리어 잡지 느낌) + 로딩 카드
+#       색은 .streamlit/config.toml 과 같게 : 리넨 크림 · 오크 · 월넛 브라운 · 테라코타 · 세이지 그린
+THEME_CSS = """
 <style>
-.loader-card { display:flex; align-items:center; gap:18px; margin:12px 0 20px; padding:22px 26px;
-  border-radius:18px; background:linear-gradient(135deg,#FFF4EC,#F3F0FF); border:1px solid #EADFF5; }
+@import url('https://fonts.googleapis.com/css2?family=Gowun+Batang:wght@400;700&family=Gowun+Dodum&display=swap');
+:root { --linen:#FBF7F1; --oak:#F1E8DC; --oak-dark:#D9C4A8; --walnut:#3B3026; --soft:#7A6A5A;
+        --terracotta:#B5653F; --sage:#7F9474; --sage-soft:#E4EADD; --card:#FFFDF9; }
+
+html, body, .stMarkdown, p, li, label, input, textarea, button, summary { font-family:'Gowun Dodum', sans-serif; }
+/* 아이콘(화살표 등)은 원래 아이콘 글꼴 그대로 */
+[data-testid="stIconMaterial"], .material-symbols-rounded { font-family:'Material Symbols Rounded' !important; }
+h1, h2, h3, .hero-title, .loader-title, .section-title { font-family:'Gowun Batang', serif !important; letter-spacing:-.01em; }
+.block-container { padding-top:2.2rem; max-width:1180px; }
+
+/* 머리 — 잡지 표지처럼. 아래 띠는 원목 걸레받이 */
+.hero { position:relative; padding:34px 38px 30px; margin-bottom:26px; border-radius:24px; overflow:hidden;
+  background:linear-gradient(120deg,#FFFDF9 0%,#F6EEE3 55%,#EDE3D3 100%); border:1px solid var(--oak-dark); }
+.hero::after { content:""; position:absolute; left:0; right:0; bottom:0; height:12px;
+  background:repeating-linear-gradient(90deg,#C9A57E 0 46px,#BF9A72 46px 48px,#D2B28C 48px 98px,#BF9A72 98px 100px); }
+.hero-eyebrow { font-size:13px; letter-spacing:.28em; color:var(--terracotta); font-weight:700; }
+.hero-title { font-size:46px; font-weight:700; color:var(--walnut); margin:6px 0 8px; line-height:1.15; }
+.hero-title span { color:var(--terracotta); }
+.hero-sub { font-size:17px; color:var(--soft); max-width:56ch; margin:0; }
+.hero-lamp { position:absolute; right:42px; top:18px; font-size:74px; filter:drop-shadow(0 10px 14px rgba(59,48,38,.18)); }
+.hero-steps { display:flex; flex-wrap:wrap; gap:10px; margin-top:18px; }
+.hero-steps div { padding:7px 14px; border-radius:999px; background:var(--card); border:1px solid var(--oak-dark); font-size:14px; color:var(--walnut); }
+.hero-steps b { color:var(--terracotta); margin-right:4px; }
+
+/* 사이드바 — 자재 견본판 */
+section[data-testid="stSidebar"] { background:linear-gradient(180deg,#F1E8DC,#EADCC9); border-right:1px solid var(--oak-dark); }
+section[data-testid="stSidebar"] h2 { font-family:'Gowun Batang', serif !important; color:var(--walnut); }
+section[data-testid="stSidebar"] label p { font-weight:700; color:var(--walnut); }
+
+/* 버튼 */
+.stButton > button, .stDownloadButton > button { border-radius:14px; font-weight:700; transition:transform .15s, box-shadow .15s; }
+.stButton > button[kind="primary"] { background:linear-gradient(135deg,#C2714A,#A85A36); border:none; box-shadow:0 6px 16px rgba(181,101,63,.3); }
+.stButton > button:hover, .stDownloadButton > button:hover { transform:translateY(-2px); }
+
+/* 사진은 액자처럼 */
+[data-testid="stImage"] img { border-radius:16px; box-shadow:0 14px 30px rgba(59,48,38,.16); border:6px solid #FFFDF9; }
+
+/* 대화 말풍선 · 표 · 입력창 */
+[data-testid="stChatMessage"] { background:var(--card); border:1px solid var(--oak); border-radius:18px; padding:14px 16px; }
+[data-testid="stDataFrame"] { border-radius:12px; overflow:hidden; border:1px solid var(--oak); }
+[data-testid="stChatInput"] textarea { font-size:15px; }
+.room-title { font-family:'Gowun Batang', serif; font-size:32px; font-weight:700; color:var(--walnut); margin:6px 0 2px; }
+.room-tags { display:flex; flex-wrap:wrap; gap:6px; margin:6px 0 10px; }
+.room-tags span { padding:3px 11px; border-radius:999px; background:var(--sage-soft); color:#4E6145; font-size:13px; }
+.section-title { font-size:20px; font-weight:700; color:var(--walnut); margin:18px 0 8px; }
+
+/* 처음 화면 안내 카드 */
+.empty { padding:38px; border-radius:22px; text-align:center; background:var(--card); border:2px dashed var(--oak-dark); }
+.empty .big { font-size:64px; }
+.empty h3 { margin:6px 0; color:var(--walnut); }
+.empty p { color:var(--soft); }
+.ideas { display:flex; justify-content:center; flex-wrap:wrap; gap:10px; margin-top:14px; }
+.ideas div { padding:10px 16px; border-radius:14px; background:var(--oak); font-size:14px; }
+
+/* 로딩 카드 — 점이 차례로 통통 튐 */
+.loader-card { display:flex; align-items:center; gap:18px; margin:12px 0 20px; padding:22px 26px; border-radius:20px;
+  background:linear-gradient(135deg,#FFFDF9,#F4EBDF); border:1px solid var(--oak-dark); box-shadow:0 10px 24px rgba(59,48,38,.08); }
 .loader-emoji { font-size:44px; animation:bob 1.6s ease-in-out infinite; }
-.loader-title { font-size:22px; font-weight:700; color:#3A2E5C; }
-.loader-sub { margin-top:4px; font-size:15px; color:#7A6F96; }
-.dots span { display:inline-block; margin-left:2px; animation:jump 1.2s ease-in-out infinite; }
+.loader-title { font-size:23px; font-weight:700; color:var(--walnut); }
+.loader-sub { margin-top:4px; font-size:15px; color:var(--soft); }
+.dots span { display:inline-block; margin-left:2px; color:var(--terracotta); animation:jump 1.2s ease-in-out infinite; }
 .dots span:nth-child(2) { animation-delay:.15s; }
 .dots span:nth-child(3) { animation-delay:.3s; }
-.loader-bar { height:6px; margin-top:12px; border-radius:6px; background:#E6DDF3; overflow:hidden; }
-.loader-bar div { height:100%; border-radius:6px; background:linear-gradient(90deg,#B08CE8,#FF9E7A); transition:width .4s; }
+.loader-bar { height:7px; margin-top:12px; border-radius:7px; background:var(--oak); overflow:hidden; }
+.loader-bar div { height:100%; border-radius:7px; background:linear-gradient(90deg,var(--sage),var(--terracotta)); transition:width .4s; }
 @keyframes jump { 0%,60%,100% { transform:translateY(0); } 30% { transform:translateY(-10px); } }
 @keyframes bob { 0%,100% { transform:translateY(0) rotate(0deg); } 50% { transform:translateY(-6px) rotate(-4deg); } }
-@media (prefers-color-scheme: dark) {
-  .loader-card { background:linear-gradient(135deg,#2A2238,#1F2440); border-color:#3A3256; }
-  .loader-title { color:#EDE7FF; } .loader-sub { color:#B9AED6; }
-}
+@media (max-width: 700px) { .hero-title { font-size:34px; } .hero-lamp { display:none; } }
 </style>
+"""
+
+HERO_HTML = """
+<div class="hero">
+  <div class="hero-lamp">🛋️</div>
+  <div class="hero-eyebrow">AI INTERIOR IMAGINE</div>
+  <div class="hero-title">방 인테리어 <span>상상</span></div>
+  <p class="hero-sub">방 종류와 스타일만 고르면 AI 디자이너가 상상도를 그리고, 색 조합·쇼핑 리스트·꾸미기 팁까지 챙겨 드려요. 마음에 안 드는 곳은 말로 고쳐 보세요.</p>
+  <div class="hero-steps">
+    <div><b>①</b>왼쪽에서 내 방 고르기</div>
+    <div><b>②</b>AI가 상상도 그리기</div>
+    <div><b>③</b>"소파를 오른쪽 벽으로 옮겨줘" 처럼 말로 고치기</div>
+  </div>
+</div>
+"""
+
+EMPTY_HTML = """
+<div class="empty">
+  <div class="big">🌿</div>
+  <h3>아직 상상한 방이 없어요</h3>
+  <p>왼쪽 <b>내 방 설정</b>에서 방을 고르고 <b>✨ 새 방 상상하기</b>를 눌러 보세요.</p>
+  <div class="ideas">
+    <div>🌿 북유럽 · 원룸 자취방 · "고양이를 키워요"</div>
+    <div>🏯 한옥 감성 · 침실 · "창문이 커요"</div>
+    <div>🎮 게이머 · 서재·작업실 · "모니터가 2대예요"</div>
+  </div>
+</div>
 """
 
 
@@ -288,10 +372,8 @@ def show_loading(placeholder, title, sub, done, total, emoji="🛋️"):
 
 # 14. 화면 구성
 st.set_page_config(page_title="방 인테리어 상상", page_icon="🛋️", layout="wide")
-st.markdown(LOADER_CSS, unsafe_allow_html=True)
-st.title("🛋️ 방 인테리어 상상")
-st.write("방 종류와 스타일을 고르면 AI가 **인테리어 상상도**를 그리고, **색 조합·쇼핑 리스트·꾸미기 팁**까지 알려줘요. "
-         "결과가 나오면 아래 입력창에 **\"소파를 남색으로 바꿔줘\"** 처럼 적어서 그 방을 계속 고칠 수 있어요.")
+st.markdown(THEME_CSS, unsafe_allow_html=True)
+st.markdown(HERO_HTML, unsafe_allow_html=True)
 
 if not HF_TOKEN:
     st.error("HF_TOKEN이 없어요. 이 폴더에 .env 파일을 만들고 `HF_TOKEN=hf_...` 를 넣어 주세요.")
@@ -305,7 +387,8 @@ llm_client = InferenceClient(provider="auto", api_key=HF_TOKEN, timeout=90)
 image_client = InferenceClient(provider="fal-ai", api_key=HF_TOKEN, timeout=120)
 
 with st.sidebar:
-    st.header("🧩 내 방 설정")
+    st.header("🏡 내 방 설정")
+    st.caption("자재 견본을 고르듯 하나씩 골라 주세요")
     room = st.selectbox("방 종류", ROOMS)
     style = st.radio("스타일", list(STYLES.keys()))
     color = st.selectbox("메인 색", COLORS)
@@ -340,7 +423,7 @@ if rooms:
     request = st.chat_input("이 방에서 바꾸고 싶은 점을 적어 주세요 (예: 하얀 소파를 오른쪽 벽으로 옮겨줘 / 소파를 남색으로 바꿔줘 / 창가에 화분을 놓아줘)")
 
 if not rooms:
-    st.info("👈 왼쪽에서 방을 설정하고 **✨ 새 방 상상하기**를 눌러 보세요.")
+    st.markdown(EMPTY_HTML, unsafe_allow_html=True)
 else:
     show_room(rooms[0], len(rooms))
 

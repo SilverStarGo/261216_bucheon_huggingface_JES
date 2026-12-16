@@ -1,0 +1,10 @@
+# 방 인테리어 상상 — 따뜻한 인테리어 잡지 느낌의 색
+[theme]
+base = "light"
+primaryColor = "#B5653F"              # 테라코타 (버튼·선택)
+backgroundColor = "#FBF7F1"           # 리넨 크림 (배경)
+secondaryBackgroundColor = "#F1E8DC"  # 밝은 오크 (사이드바·입력칸)
+textColor = "#3B3026"                 # 월넛 브라운 (글씨)
+
+[browser]
+gatherUsageStats = false
