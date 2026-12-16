@@ -3,6 +3,7 @@ import io
 import json
 import re
 import base64
+import html
 from datetime import datetime
 import streamlit as st
 from dotenv import load_dotenv
@@ -250,8 +251,44 @@ def show_room(r, room_no):
     show_details(r)
 
 
+# 13-1. 로딩 카드 (파이썬이 AI 대답을 기다리는 동안에도 브라우저의 CSS 애니메이션은 계속 움직임)
+LOADER_CSS = """
+<style>
+.loader-card { display:flex; align-items:center; gap:18px; margin:12px 0 20px; padding:22px 26px;
+  border-radius:18px; background:linear-gradient(135deg,#FFF4EC,#F3F0FF); border:1px solid #EADFF5; }
+.loader-emoji { font-size:44px; animation:bob 1.6s ease-in-out infinite; }
+.loader-title { font-size:22px; font-weight:700; color:#3A2E5C; }
+.loader-sub { margin-top:4px; font-size:15px; color:#7A6F96; }
+.dots span { display:inline-block; margin-left:2px; animation:jump 1.2s ease-in-out infinite; }
+.dots span:nth-child(2) { animation-delay:.15s; }
+.dots span:nth-child(3) { animation-delay:.3s; }
+.loader-bar { height:6px; margin-top:12px; border-radius:6px; background:#E6DDF3; overflow:hidden; }
+.loader-bar div { height:100%; border-radius:6px; background:linear-gradient(90deg,#B08CE8,#FF9E7A); transition:width .4s; }
+@keyframes jump { 0%,60%,100% { transform:translateY(0); } 30% { transform:translateY(-10px); } }
+@keyframes bob { 0%,100% { transform:translateY(0) rotate(0deg); } 50% { transform:translateY(-6px) rotate(-4deg); } }
+@media (prefers-color-scheme: dark) {
+  .loader-card { background:linear-gradient(135deg,#2A2238,#1F2440); border-color:#3A3256; }
+  .loader-title { color:#EDE7FF; } .loader-sub { color:#B9AED6; }
+}
+</style>
+"""
+
+
+def show_loading(placeholder, title, sub, done, total, emoji="🛋️"):
+    """placeholder 자리에 로딩 카드 그리기. done/total 로 아래 막대가 차오름"""
+    pct = int(done / total * 100)
+    placeholder.markdown(
+        f"<div class='loader-card'><div class='loader-emoji'>{emoji}</div><div style='flex:1'>"
+        f"<div class='loader-title'>{title}<span class='dots'><span>.</span><span>.</span><span>.</span></span></div>"
+        f"<div class='loader-sub'>{sub}</div>"
+        f"<div class='loader-bar'><div style='width:{pct}%'></div></div></div></div>",
+        unsafe_allow_html=True,
+    )
+
+
 # 14. 화면 구성
 st.set_page_config(page_title="방 인테리어 상상", page_icon="🛋️", layout="wide")
+st.markdown(LOADER_CSS, unsafe_allow_html=True)
 st.title("🛋️ 방 인테리어 상상")
 st.write("방 종류와 스타일을 고르면 AI가 **인테리어 상상도**를 그리고, **색 조합·쇼핑 리스트·꾸미기 팁**까지 알려줘요. "
          "결과가 나오면 아래 입력창에 **\"소파를 남색으로 바꿔줘\"** 처럼 적어서 그 방을 계속 고칠 수 있어요.")
@@ -277,15 +314,15 @@ with st.sidebar:
     quality = st.radio("그림 품질", list(IMAGE_MODELS.keys()))
     go = st.button("✨ 새 방 상상하기", type="primary", width="stretch")
 
-# 15. 새 방 만들기
+# 15. 새 방 만들기 (결과가 나올 자리에 로딩 카드)
 if go:
+    loader = st.empty()
     try:
-        with st.status("AI 디자이너가 작업 중이에요...", expanded=True) as status:
-            st.write("📝 인테리어 계획 세우는 중...")
-            plan = make_plan(llm_client, room, style, color, budget, wish)
-            st.write("🎨 상상도 그리는 중...")
-            image = image_client.text_to_image(plan["prompt_en"], model=IMAGE_MODELS[quality], width=1024, height=768)
-            status.update(label="완성!", state="complete", expanded=False)
+        show_loading(loader, "꾸며진 내 방 상상하는 중", "📝 AI 디자이너가 인테리어 계획을 세우고 있어요 (1/2)", 0.3, 2)
+        plan = make_plan(llm_client, room, style, color, budget, wish)
+        show_loading(loader, "꾸며진 내 방 상상하는 중", f"🎨 「{html.escape(str(plan.get('title', '')))}」 상상도를 그리고 있어요 (2/2)", 1.3, 2, emoji="🎨")
+        image = image_client.text_to_image(plan["prompt_en"], model=IMAGE_MODELS[quality], width=1024, height=768)
+        loader.empty()
         st.session_state.rooms.insert(0, {
             "room": room, "style": style, "color": color, "budget": budget,
             "time": datetime.now().strftime("%H:%M:%S"),
@@ -294,40 +331,51 @@ if go:
                        "prompt": plan["prompt_en"], "image": image, "bytes": to_bytes(image)}],
         })
     except Exception as e:
+        loader.empty()
         show_error(e)
 
 rooms = st.session_state.rooms
-
-# 16. 추가 질문으로 지금 방 고치기 (가장 최근 이미지를 FLUX.1-Kontext 로 수정)
+request = None
 if rooms:
     request = st.chat_input("이 방에서 바꾸고 싶은 점을 적어 주세요 (예: 하얀 소파를 오른쪽 벽으로 옮겨줘 / 소파를 남색으로 바꿔줘 / 창가에 화분을 놓아줘)")
-    if request:
-        r = rooms[0]
-        try:
-            with st.status("요청대로 방을 고치는 중이에요...", expanded=True) as status:
-                last = [s for s in r["steps"] if s["image"] is not None][-1]["image"]
-                st.write("👀 AI가 지금 방을 보고 가구 위치를 파악하는 중...")
-                edit = make_edit(llm_client, r, request, last)
-                prompts = build_edit_steps(edit)
-                step = {"label": f"수정 {len(r['steps'])}", "request": request, "reply": edit.get("reply", ""),
-                        "understood": edit.get("understood", ""), "prompt": "\n\n".join(prompts),
-                        "image": None, "bytes": None}
-                for i, p in enumerate(prompts):
-                    st.write(f"🎨 이미지 고치는 중... ({i + 1}/{len(prompts)})")
-                    last = image_client.image_to_image(last, prompt=p, model=EDIT_MODEL)
-                if prompts:
-                    step["image"], step["bytes"] = last, to_bytes(last)
-                    if isinstance(edit.get("items"), list) and edit["items"]:
-                        r["items"] = edit["items"]
-                status.update(label="수정 완료!", state="complete", expanded=False)
-            r["steps"].append(step)
-        except Exception as e:
-            show_error(e)
 
 if not rooms:
     st.info("👈 왼쪽에서 방을 설정하고 **✨ 새 방 상상하기**를 눌러 보세요.")
 else:
     show_room(rooms[0], len(rooms))
+
+    # 16. 추가 질문으로 지금 방 고치기 — 지금 방 아래에 내 질문 + 로딩 카드를 띄우고, 끝나면 화면을 다시 그림
+    if request:
+        r = rooms[0]
+        with st.chat_message("user"):
+            st.write(request)
+        loader = st.empty()
+        try:
+            last = [s for s in r["steps"] if s["image"] is not None][-1]["image"]
+            show_loading(loader, "요청대로 내 방 고치는 중", "👀 AI가 지금 방을 보고 가구 위치를 파악하고 있어요", 0.3, 3, emoji="👀")
+            edit = make_edit(llm_client, r, request, last)
+            prompts = build_edit_steps(edit)
+            step = {"label": f"수정 {len(r['steps'])}", "request": request, "reply": edit.get("reply", ""),
+                    "understood": edit.get("understood", ""), "prompt": "\n\n".join(prompts),
+                    "image": None, "bytes": None}
+            for i, p in enumerate(prompts):
+                what = ["원래 자리에서 빼는 중", "새 자리에 놓는 중"][i] if len(prompts) == 2 else "그림을 고치는 중"
+                sub = f"🧭 {html.escape(step['understood'])}<br>🎨 {what} ({i + 1}/{len(prompts)})"
+                show_loading(loader, "요청대로 내 방 고치는 중", sub, 1 + i * 2 / len(prompts), 3, emoji="🎨")
+                last = image_client.image_to_image(last, prompt=p, model=EDIT_MODEL)
+            if prompts:
+                step["image"], step["bytes"] = last, to_bytes(last)
+                if isinstance(edit.get("items"), list) and edit["items"]:
+                    r["items"] = edit["items"]
+            r["steps"].append(step)
+            finished = True
+        except Exception as e:
+            finished = False
+            show_error(e)
+        loader.empty()
+        if finished:
+            st.rerun()   # 새 수정 결과를 대화 순서대로 다시 그리기 (try 밖에서 호출)
+
     if len(rooms) > 1:
         st.divider()
         st.subheader(f"🖼️ 내 상상 갤러리 ({len(rooms)}개)")
