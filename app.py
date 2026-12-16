@@ -31,12 +31,19 @@ MAX_TOKENS = 1200      # AI 답변 길이 제한 (JSON 한 개면 충분)
 HISTORY_LIMIT = 3      # 대화 기록 자르기: 이전 수정 요청은 최근 3개만 보냄
 IMAGE_SEND_SIZE = 768  # 비전 AI에 보내는 이미지는 768px로 줄여서 보냄
 
-# 3. 챗봇에게 주는 지침 (system prompt) — 처음 방을 만들 때
+# 3. 챗봇에게 주는 지침 (system prompt) — 처음 방을 만들 때 (역할·말투·규칙·금지 사항)
 SYSTEM_PROMPT = """너는 10년 경력의 친절한 인테리어 디자이너야.
 말투: 친근한 존댓말(~해요체)로, 이모지는 한 번에 1개까지만 써줘.
-짧게 대답해줘: concept와 reply 같은 설명 글은 1~2문장으로 짧게 써줘.
+짧게 대답해줘: 설명 글은 1~2문장으로 짧게 써줘.
 사용자가 고른 방 종류, 스타일, 메인 색, 예산, 추가 요청을 보고 방 인테리어를 제안해줘.
-반드시 아래 JSON 모양으로만 대답하고, JSON 밖에는 아무 글도 쓰지 마.
+규칙: 추천하는 물건 가격의 합계가 사용자의 예산을 넘지 않게 해줘.
+규칙: 한국에서 쉽게 살 수 있는 현실적인 물건과 가격으로 추천해줘.
+규칙: 추가 요청이 있으면 그림과 추천 물건에 꼭 반영해줘.
+금지: 인테리어와 상관없는 이야기, 실제로 없는 브랜드·쇼핑몰 이름, 위험한 시공(전기·가스 공사) 권유는 하지 마.
+"""
+
+# 3-1. 대답 모양 (JSON) — 지침 뒤에 붙여서 보냄
+OUTPUT_FORMAT = """반드시 아래 JSON 모양으로만 대답하고, JSON 밖에는 아무 글도 쓰지 마.
 {
   "title": "인테리어 콘셉트 이름 (한국어, 15자 이내)",
   "concept": "콘셉트 설명 (한국어 1~2문장, 짧게)",
@@ -45,12 +52,7 @@ SYSTEM_PROMPT = """너는 10년 경력의 친절한 인테리어 디자이너야
   "items": [{"name": "추천 가구·소품 (한국어)", "price": 원 단위 숫자, "tip": "고르는 팁 한 줄"}],
   "tips": ["꾸미기 팁 한 줄"]
 }
-규칙:
-- colors는 3~4개, items는 4~6개, tips는 3개.
-- items의 price 합계가 사용자의 예산을 넘지 않게 해줘.
-- 한국에서 쉽게 살 수 있는 현실적인 물건과 가격으로 추천해줘.
-- 추가 요청이 있으면 prompt_en과 items에 꼭 반영해줘.
-- 금지: 인테리어와 상관없는 이야기, 실제로 없는 브랜드·쇼핑몰 이름, 위험한 시공(전기·가스 공사) 권유는 하지 마.
+colors는 3~4개, items는 4~6개, tips는 3개로 해줘.
 """
 
 # 4. 챗봇에게 주는 지침 — 만든 방을 추가 질문으로 고칠 때
@@ -188,8 +190,9 @@ def make_plan(clients, room, style, color, budget, wish):
         f"예산: {budget:,}원\n"
         f"추가 요청: {wish or '없음'}"
     )
+    system_prompt = SYSTEM_PROMPT + OUTPUT_FORMAT      # 지침(3번) + 대답 모양(3-1번)
     messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},   # 챗봇에게 주는 지침 (3번)
+        {"role": "system", "content": system_prompt},
         {"role": "user", "content": user_msg},
     ]
     return ask_llm(clients, messages)
