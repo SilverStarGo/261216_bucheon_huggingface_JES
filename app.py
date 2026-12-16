@@ -2,6 +2,7 @@ import os
 import io
 import json
 import re
+import base64
 from datetime import datetime
 import streamlit as st
 from dotenv import load_dotenv
@@ -14,6 +15,7 @@ HF_TOKEN = os.getenv("HF_TOKEN")
 
 # 2. 사용할 모델
 LLM_MODEL = "deepseek-ai/DeepSeek-V3.2"              # 한국어 설명 → 영어 프롬프트 + 꾸미기 팁
+VISION_MODEL = "Qwen/Qwen3-VL-235B-A22B-Instruct"    # 이미지를 직접 보고 가구 위치를 파악해서 수정 계획 세우기
 EDIT_MODEL = "black-forest-labs/FLUX.1-Kontext-dev"  # 이미지 → 이미지 (방은 그대로 두고 요청한 부분만 수정)
 IMAGE_MODELS = {
     "⚡ 빠르게 (FLUX.1-schnell)": "black-forest-labs/FLUX.1-schnell",
@@ -40,20 +42,36 @@ SYSTEM_PROMPT = """너는 10년 경력의 친절한 인테리어 디자이너야
 """
 
 # 4. 챗봇에게 주는 지침 — 만든 방을 추가 질문으로 고칠 때
+#    이미지를 직접 보는 모델(VISION_MODEL)에게 주고, 위치만 채우게 함 → 수정 지시문은 파이썬이 조립(12번)
 EDIT_PROMPT = """너는 10년 경력의 친절한 인테리어 디자이너야.
-사용자가 이미 만든 방 이미지를 보고 고치고 싶은 점을 말해. 지금 쇼핑 리스트와 예산도 함께 줄게.
+사용자가 방 이미지를 보여 주고 고치고 싶은 점을 말해. 지금 쇼핑 리스트와 예산도 함께 줄게.
+먼저 이미지를 자세히 보고, 방에 있는 가구·소품이 각각 이미지의 어디에 있는지 파악해.
+위치는 항상 "이미지를 보는 사람 기준"으로 써 (the left side of the image, the right third of the image, the center of the image, in front of the window, next to the potted plant 처럼).
+사용자가 말한 "오른쪽 벽", "창가", "TV 맞은편", "침대 옆" 같은 말은 이미지 안의 구체적인 자리와 그 옆에 있는 물건으로 바꿔서 써.
 반드시 아래 JSON 모양으로만 대답하고, JSON 밖에는 아무 글도 쓰지 마.
 {
-  "edit_en": "이미지 수정용 영어 지시문 (바꿀 부분만 구체적으로, 마지막은 Keep everything else in the room exactly the same.)",
-  "reply": "디자이너의 한마디 (한국어 1~2문장, 무엇을 어떻게 바꿨는지)",
+  "action": "move(옮기기) | change(바꾸기) | add(더하기) | remove(빼기) | style(분위기·색 바꾸기) | none(인테리어와 상관없음) 중 하나의 영어 단어",
+  "target": "대상 물건을 이미지에서 본 그대로 영어로 (색·재질·모양 포함, 예: the light gray fabric sofa with wooden legs)",
+  "from_area": "대상이 지금 있는 자리 (영어, 이미지 기준)",
+  "empty_spot": "move·remove 후 비게 되는 자리의 모습 (영어, 예: empty light oak floor in front of the window)",
+  "to_area": "move·add 일 때 놓을 자리 (영어, 이미지 기준 + 옆 물건, 예: the right third of the image, against the right wall next to the potted fern)",
+  "facing": "move·add 일 때 놓는 방향 (영어, 예: facing the coffee table)",
+  "edit_en": "change·style 일 때만: 무엇을 어떻게 바꿀지 영어 한 문장",
+  "keep": ["대상이 아닌 다른 가구·소품을 영어로, 각각 지금 위치와 함께 (예: the round wooden coffee table in the center of the image)"],
+  "understood": "AI가 이해한 내용 (한국어 한 줄, 예: 왼쪽 창가의 하얀 소파 → 오른쪽 벽 화분 옆으로 이동)",
+  "reply": "디자이너의 한마디 (한국어 1~2문장)",
   "items": [{"name": "가구·소품 (한국어)", "price": 원 단위 숫자, "tip": "고르는 팁 한 줄"}]
 }
 규칙:
-- items는 지금 쇼핑 리스트에서 바뀐 물건은 고치고, 새로 생긴 물건은 더하고, 없어진 물건은 빼서 전체 목록을 다시 줘.
-- 가격은 한국에서 살 수 있는 현실적인 가격으로 해줘.
-- items의 price 합계가 예산을 넘지 않게 해줘. 넘으면 덜 중요한 물건을 빼거나 더 싼 물건으로 바꿔줘.
-- 인테리어와 상관없는 요청이면 edit_en은 빈 글자("")로 두고 reply에 이유를 말해줘.
+- 옮기기는 물건이 하나 더 생기는 게 아니라 같은 물건이 자리를 바꾸는 거야. move 로 판단해.
+- 쓰지 않는 칸은 빈 글자("")로 둬.
+- items는 지금 쇼핑 리스트에서 바뀐 물건은 고치고, 새로 생긴 물건은 더하고, 없어진 물건은 빼서 전체 목록을 다시 줘. (옮기기만 했으면 그대로)
+- 가격은 한국에서 살 수 있는 현실적인 가격으로 하고, 합계가 예산을 넘지 않게 해줘.
+- 인테리어와 상관없는 요청이면 action은 none 으로 하고 reply에 이유를 말해줘.
 """
+
+# 4-1. 수정 지시문 틀 (테스트해 보니 '이미지 기준 위치 + 비는 자리 + 그대로 둘 물건' 을 다 적어야 잘 됨)
+KEEP_TAIL = "Keep the camera angle, walls, windows, floor and lighting exactly the same. Do not add any other furniture."
 
 # 5. 화면에서 고르는 항목
 ROOMS = ["거실", "침실", "원룸 자취방", "서재·작업실", "주방", "아이 방", "드레스룸", "베란다·발코니"]
@@ -103,14 +121,55 @@ def make_plan(client, room, style, color, budget, wish):
     return ask_llm(client, SYSTEM_PROMPT, user_msg)
 
 
-# 9. 추가 질문 → 수정 계획 받기
-def make_edit(client, room_data, request):
+# 9. 추가 질문 → 이미지를 보여 주고 수정 계획 받기
+def make_edit(client, room_data, request, image):
+    small = image.copy()
+    small.thumbnail((768, 768))                      # 작게 줄여서 보내면 빠름
+    buf = io.BytesIO()
+    small.save(buf, format="JPEG", quality=85)
+    image_url = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
     user_msg = (
         f"방: {room_data['room']} / {room_data['style']} / 예산 {room_data['budget']:,}원\n"
         f"지금 쇼핑 리스트: {json.dumps(room_data['items'], ensure_ascii=False)}\n"
         f"고치고 싶은 점: {request}"
     )
-    return ask_llm(client, EDIT_PROMPT, user_msg)
+    res = client.chat.completions.create(
+        model=VISION_MODEL,
+        messages=[
+            {"role": "system", "content": EDIT_PROMPT},
+            {"role": "user", "content": [
+                {"type": "image_url", "image_url": {"url": image_url}},
+                {"type": "text", "text": user_msg},
+            ]},
+        ],
+        max_tokens=1500,
+        temperature=0.3,
+    )
+    return parse_json(res.choices[0].message.content)
+
+
+# 9-1. 수정 계획 → FLUX.1-Kontext 지시문 목록 (옮기기는 '빼기 → 놓기' 2단계, 나머지는 1단계)
+def build_edit_steps(edit):
+    g = lambda k: str(edit.get(k) or "").strip()
+    keep = edit.get("keep") or []
+    if isinstance(keep, str):
+        keep = [keep]
+    keep_txt = " ".join(f"{k} stays exactly where it is." for k in keep[:6])
+    tail = f"{keep_txt} {KEEP_TAIL}".strip()
+    action, target = g("action").lower(), g("target")
+
+    if action == "move" and target and g("to_area"):
+        return [
+            f"Remove only {target} from {g('from_area') or 'its current place'}, leaving {g('empty_spot') or 'empty floor and wall'}. {tail}",
+            f"Place {target} in {g('to_area')}, {g('facing') or 'facing into the room'}. Same size, color, material and style as before. There is only one of it in the room. {tail}",
+        ]
+    if action == "remove" and target:
+        return [f"Remove only {target} from {g('from_area') or 'the room'}, leaving {g('empty_spot') or 'empty floor and wall'}. {tail}"]
+    if action == "add" and target:
+        return [f"Add {target} in {g('to_area') or 'a suitable empty spot'}, {g('facing') or 'facing into the room'}. {tail}".replace(" Do not add any other furniture.", "")]
+    if action in ("change", "style") and g("edit_en"):
+        return [f"{g('edit_en')} {tail}"]
+    return []   # none 이거나 알아듣지 못함 → 이미지는 그대로
 
 
 # 10. 이미지를 다운로드용 바이트로 바꾸기
@@ -171,6 +230,8 @@ def show_room(r, room_no):
                 st.write(step["request"])
         with st.chat_message("assistant", avatar="🛋️"):
             st.markdown(f"**{step['label']}** — {step['reply']}")
+            if step.get("understood"):
+                st.caption(f"🧭 AI가 이해한 내용 : {step['understood']}")
             if step["image"] is not None:
                 st.image(step["image"], width="stretch")
                 st.download_button("📥 이미지 저장", data=step["bytes"], mime="image/jpeg",
@@ -202,8 +263,9 @@ if not HF_TOKEN:
 if "rooms" not in st.session_state:
     st.session_state.rooms = []   # 지금까지 만든 방 (최신이 앞)
 
-llm_client = InferenceClient(provider="auto", api_key=HF_TOKEN)
-image_client = InferenceClient(provider="fal-ai", api_key=HF_TOKEN)
+# 서버가 오래 응답이 없으면 끝없이 기다리지 않도록 timeout(초) 지정
+llm_client = InferenceClient(provider="auto", api_key=HF_TOKEN, timeout=90)
+image_client = InferenceClient(provider="fal-ai", api_key=HF_TOKEN, timeout=120)
 
 with st.sidebar:
     st.header("🧩 내 방 설정")
@@ -238,22 +300,25 @@ rooms = st.session_state.rooms
 
 # 16. 추가 질문으로 지금 방 고치기 (가장 최근 이미지를 FLUX.1-Kontext 로 수정)
 if rooms:
-    request = st.chat_input("이 방에서 바꾸고 싶은 점을 적어 주세요 (예: 소파를 남색으로 바꿔줘 / 벽에 액자를 걸어줘)")
+    request = st.chat_input("이 방에서 바꾸고 싶은 점을 적어 주세요 (예: 하얀 소파를 오른쪽 벽으로 옮겨줘 / 소파를 남색으로 바꿔줘 / 창가에 화분을 놓아줘)")
     if request:
         r = rooms[0]
         try:
             with st.status("요청대로 방을 고치는 중이에요...", expanded=True) as status:
-                st.write("📝 수정 계획 세우는 중...")
-                edit = make_edit(llm_client, r, request)
-                n_edit = len(r["steps"])
-                step = {"label": f"수정 {n_edit}", "request": request, "reply": edit.get("reply", ""),
-                        "prompt": edit.get("edit_en", ""), "image": None, "bytes": None}
-                if step["prompt"]:
-                    st.write("🎨 이미지 고치는 중...")
-                    last = [s for s in r["steps"] if s["image"] is not None][-1]["image"]
-                    new_image = image_client.image_to_image(last, prompt=step["prompt"], model=EDIT_MODEL)
-                    step["image"], step["bytes"] = new_image, to_bytes(new_image)
-                    r["items"] = edit.get("items", r["items"])
+                last = [s for s in r["steps"] if s["image"] is not None][-1]["image"]
+                st.write("👀 AI가 지금 방을 보고 가구 위치를 파악하는 중...")
+                edit = make_edit(llm_client, r, request, last)
+                prompts = build_edit_steps(edit)
+                step = {"label": f"수정 {len(r['steps'])}", "request": request, "reply": edit.get("reply", ""),
+                        "understood": edit.get("understood", ""), "prompt": "\n\n".join(prompts),
+                        "image": None, "bytes": None}
+                for i, p in enumerate(prompts):
+                    st.write(f"🎨 이미지 고치는 중... ({i + 1}/{len(prompts)})")
+                    last = image_client.image_to_image(last, prompt=p, model=EDIT_MODEL)
+                if prompts:
+                    step["image"], step["bytes"] = last, to_bytes(last)
+                    if isinstance(edit.get("items"), list) and edit["items"]:
+                        r["items"] = edit["items"]
                 status.update(label="수정 완료!", state="complete", expanded=False)
             r["steps"].append(step)
         except Exception as e:
