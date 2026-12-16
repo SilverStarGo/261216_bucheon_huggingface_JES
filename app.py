@@ -4,6 +4,7 @@ import json
 import re
 import base64
 import html
+import time
 from datetime import datetime
 import streamlit as st
 from dotenv import load_dotenv
@@ -13,23 +14,32 @@ from huggingface_hub import InferenceClient
 base_dir = os.path.dirname(os.path.abspath(__file__))
 load_dotenv(os.path.join(base_dir, ".env"))
 HF_TOKEN = os.getenv("HF_TOKEN")
+HF_TOKEN_2 = os.getenv("HF_TOKEN_2")   # (선택) 예비 토큰 — 첫 토큰이 한도·크레딧 초과일 때 대체 수단으로 사용
 
 # 2. 사용할 모델
 LLM_MODEL = "deepseek-ai/DeepSeek-V3.2"              # 한국어 설명 → 영어 프롬프트 + 꾸미기 팁
 VISION_MODEL = "Qwen/Qwen3-VL-235B-A22B-Instruct"    # 이미지를 직접 보고 가구 위치를 파악해서 수정 계획 세우기
+FALLBACK_LLM_MODEL = "openai/gpt-oss-20b"           # 대체 수단: 위 모델이 한도 초과·오류일 때 쓰는 가볍고 싼 모델
 EDIT_MODEL = "black-forest-labs/FLUX.1-Kontext-dev"  # 이미지 → 이미지 (방은 그대로 두고 요청한 부분만 수정)
 IMAGE_MODELS = {
     "⚡ 빠르게 (FLUX.1-schnell)": "black-forest-labs/FLUX.1-schnell",
     "💎 고화질 (FLUX.1-dev)": "black-forest-labs/FLUX.1-dev",
 }
 
+# 2-1. 토큰 절약 설정
+MAX_TOKENS = 1200      # AI 답변 길이 제한 (JSON 한 개면 충분)
+HISTORY_LIMIT = 3      # 대화 기록 자르기: 이전 수정 요청은 최근 3개만 보냄
+IMAGE_SEND_SIZE = 768  # 비전 AI에 보내는 이미지는 768px로 줄여서 보냄
+
 # 3. 챗봇에게 주는 지침 (system prompt) — 처음 방을 만들 때
 SYSTEM_PROMPT = """너는 10년 경력의 친절한 인테리어 디자이너야.
+말투: 친근한 존댓말(~해요체)로, 이모지는 한 번에 1개까지만 써줘.
+짧게 대답해줘: concept와 reply 같은 설명 글은 1~2문장으로 짧게 써줘.
 사용자가 고른 방 종류, 스타일, 메인 색, 예산, 추가 요청을 보고 방 인테리어를 제안해줘.
 반드시 아래 JSON 모양으로만 대답하고, JSON 밖에는 아무 글도 쓰지 마.
 {
   "title": "인테리어 콘셉트 이름 (한국어, 15자 이내)",
-  "concept": "콘셉트 설명 (한국어 2문장)",
+  "concept": "콘셉트 설명 (한국어 1~2문장, 짧게)",
   "prompt_en": "이미지 생성용 영어 프롬프트 (interior design photo로 시작, 가구·조명·재질·색·구도를 자세히, photorealistic, high quality로 끝)",
   "colors": [{"name": "색 이름 (한국어)", "hex": "#RRGGBB"}],
   "items": [{"name": "추천 가구·소품 (한국어)", "price": 원 단위 숫자, "tip": "고르는 팁 한 줄"}],
@@ -40,11 +50,14 @@ SYSTEM_PROMPT = """너는 10년 경력의 친절한 인테리어 디자이너야
 - items의 price 합계가 사용자의 예산을 넘지 않게 해줘.
 - 한국에서 쉽게 살 수 있는 현실적인 물건과 가격으로 추천해줘.
 - 추가 요청이 있으면 prompt_en과 items에 꼭 반영해줘.
+- 금지: 인테리어와 상관없는 이야기, 실제로 없는 브랜드·쇼핑몰 이름, 위험한 시공(전기·가스 공사) 권유는 하지 마.
 """
 
 # 4. 챗봇에게 주는 지침 — 만든 방을 추가 질문으로 고칠 때
 #    이미지를 직접 보는 모델(VISION_MODEL)에게 주고, 위치만 채우게 함 → 수정 지시문은 파이썬이 조립(12번)
 EDIT_PROMPT = """너는 10년 경력의 친절한 인테리어 디자이너야.
+말투: 친근한 존댓말(~해요체)로, 이모지는 한 번에 1개까지만 써줘.
+짧게 대답해줘: concept와 reply 같은 설명 글은 1~2문장으로 짧게 써줘.
 사용자가 방 이미지를 보여 주고 고치고 싶은 점을 말해. 지금 쇼핑 리스트와 예산도 함께 줄게.
 먼저 이미지를 자세히 보고, 방에 있는 가구·소품이 각각 이미지의 어디에 있는지 파악해.
 위치는 항상 "이미지를 보는 사람 기준"으로 써 (the left side of the image, the right third of the image, the center of the image, in front of the window, next to the potted plant 처럼).
@@ -69,6 +82,7 @@ EDIT_PROMPT = """너는 10년 경력의 친절한 인테리어 디자이너야.
 - items는 지금 쇼핑 리스트에서 바뀐 물건은 고치고, 새로 생긴 물건은 더하고, 없어진 물건은 빼서 전체 목록을 다시 줘. (옮기기만 했으면 그대로)
 - 가격은 한국에서 살 수 있는 현실적인 가격으로 하고, 합계가 예산을 넘지 않게 해줘.
 - 인테리어와 상관없는 요청이면 action은 none 으로 하고 reply에 이유를 말해줘.
+- "이전 수정 요청"이 주어지면 그 흐름을 이어서 판단해줘 (예: "아까 옮긴 소파" = 이전 요청의 소파).
 """
 
 # 4-1. 수정 지시문 틀 (테스트해 보니 '이미지 기준 위치 + 비는 자리 + 그대로 둘 물건' 을 다 적어야 잘 됨)
@@ -99,19 +113,74 @@ def parse_json(text):
     return json.loads(match.group())
 
 
-# 7. LLM에게 묻고 JSON으로 받기
-def ask_llm(client, system, user_msg):
-    res = client.chat.completions.create(
-        model=LLM_MODEL,
-        messages=[{"role": "system", "content": system}, {"role": "user", "content": user_msg}],
-        max_tokens=1500,
-        temperature=0.7,
-    )
-    return parse_json(res.choices[0].message.content)
+# 7. 토큰 제한 대응 — 오류 종류 구분 + 대체 수단(재시도 → 예비 토큰 → 다른 모델)
+NOTICES = []   # 대체 수단을 썼으면 화면에 알려 주려고 모아 둠
+
+
+def error_kind(e):
+    """오류를 종류별로 구분: limit(429 rate limit) / credit(402) / auth(401) / other"""
+    msg = str(e).lower()
+    if "429" in msg or "rate limit" in msg or "too many requests" in msg:
+        return "limit"
+    if "402" in msg or "payment required" in msg:
+        return "credit"
+    if "401" in msg or "unauthorized" in msg:
+        return "auth"
+    return "other"
+
+
+def with_fallback(tries):
+    """tries = [(설명, 함수), ...] 를 차례로 시도. 실패하면 다음 수단으로 넘어감"""
+    last_error = None
+    for n, (desc, fn) in enumerate(tries):
+        try:
+            result = fn()
+            if n > 0:
+                NOTICES.append(f"한도·오류 때문에 대체 수단({desc})으로 처리했어요.")
+            return result
+        except Exception as e:
+            last_error = e
+            if error_kind(e) == "limit":
+                time.sleep(2)   # 429 rate limit 이면 잠깐 쉬었다가 다음 시도
+    raise last_error
+
+
+def ask_llm(clients, system, user_msg):
+    """LLM_MODEL 로 묻고, 안 되면 예비 토큰 → FALLBACK_LLM_MODEL 순서로 대체"""
+    def call(client, model):
+        res = client.chat.completions.create(
+            model=model,
+            messages=[{"role": "system", "content": system}, {"role": "user", "content": user_msg}],
+            max_tokens=MAX_TOKENS,
+            temperature=0.7,
+        )
+        return parse_json(res.choices[0].message.content)
+
+    tries = []
+    for k, client in enumerate(clients):
+        key = "기본 토큰" if k == 0 else "예비 토큰"
+        tries.append((f"{key} · {LLM_MODEL}", lambda c=client: call(c, LLM_MODEL)))
+        tries.append((f"{key} · {FALLBACK_LLM_MODEL}", lambda c=client: call(c, FALLBACK_LLM_MODEL)))
+    return with_fallback(tries)
+
+
+def make_image(clients, prompt, model, image=None):
+    """이미지 만들기(image 없음) / 고치기(image 있음). 실패하면 한 번 더 → 예비 토큰"""
+    def call(client):
+        if image is None:
+            return client.text_to_image(prompt, model=model, width=1024, height=768)
+        return client.image_to_image(image, prompt=prompt, model=model)
+
+    tries = []
+    for k, client in enumerate(clients):
+        key = "기본 토큰" if k == 0 else "예비 토큰"
+        tries.append((f"{key}", lambda c=client: call(c)))
+        tries.append((f"{key} · 재시도", lambda c=client: call(c)))
+    return with_fallback(tries)
 
 
 # 8. 처음 인테리어 계획 받기
-def make_plan(client, room, style, color, budget, wish):
+def make_plan(clients, room, style, color, budget, wish):
     user_msg = (
         f"방 종류: {room}\n"
         f"스타일: {style} ({STYLES[style]})\n"
@@ -119,34 +188,41 @@ def make_plan(client, room, style, color, budget, wish):
         f"예산: {budget:,}원\n"
         f"추가 요청: {wish or '없음'}"
     )
-    return ask_llm(client, SYSTEM_PROMPT, user_msg)
+    return ask_llm(clients, SYSTEM_PROMPT, user_msg)
 
 
 # 9. 추가 질문 → 이미지를 보여 주고 수정 계획 받기
-def make_edit(client, room_data, request, image):
+def make_edit(clients, room_data, request, image):
     small = image.copy()
-    small.thumbnail((768, 768))                      # 작게 줄여서 보내면 빠름
+    small.thumbnail((IMAGE_SEND_SIZE, IMAGE_SEND_SIZE))   # 토큰 절약: 작게 줄여서 보냄
     buf = io.BytesIO()
     small.save(buf, format="JPEG", quality=85)
     image_url = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+    # 대화 기록 자르기: 지금까지의 수정 요청 중 최근 HISTORY_LIMIT 개만 보냄 (오래된 기록은 버려서 토큰 절약)
+    history = [s["request"] for s in room_data["steps"] if s["request"]][-HISTORY_LIMIT:]
     user_msg = (
         f"방: {room_data['room']} / {room_data['style']} / 예산 {room_data['budget']:,}원\n"
         f"지금 쇼핑 리스트: {json.dumps(room_data['items'], ensure_ascii=False)}\n"
+        f"이전 수정 요청 (최근 {HISTORY_LIMIT}개): {' / '.join(history) or '없음'}\n"
         f"고치고 싶은 점: {request}"
     )
-    res = client.chat.completions.create(
-        model=VISION_MODEL,
-        messages=[
-            {"role": "system", "content": EDIT_PROMPT},
-            {"role": "user", "content": [
-                {"type": "image_url", "image_url": {"url": image_url}},
-                {"type": "text", "text": user_msg},
-            ]},
-        ],
-        max_tokens=1500,
-        temperature=0.3,
-    )
-    return parse_json(res.choices[0].message.content)
+
+    def call(client, with_image):
+        content = [{"type": "text", "text": user_msg}]
+        if with_image:
+            content.insert(0, {"type": "image_url", "image_url": {"url": image_url}})
+        res = client.chat.completions.create(
+            model=VISION_MODEL if with_image else LLM_MODEL,
+            messages=[{"role": "system", "content": EDIT_PROMPT}, {"role": "user", "content": content}],
+            max_tokens=MAX_TOKENS,
+            temperature=0.3,
+        )
+        return parse_json(res.choices[0].message.content)
+
+    # 대체 수단: 비전 AI(기본 → 예비 토큰) → 안 되면 그림 없이 글자 LLM 으로라도 계획 세우기
+    tries = [(f"{'기본' if k == 0 else '예비'} 토큰 · {VISION_MODEL}", lambda c=c: call(c, True)) for k, c in enumerate(clients)]
+    tries += [(f"{'기본' if k == 0 else '예비'} 토큰 · {LLM_MODEL} (그림 없이)", lambda c=c: call(c, False)) for k, c in enumerate(clients)]
+    return with_fallback(tries)
 
 
 # 9-1. 수정 계획 → FLUX.1-Kontext 지시문 목록 (옮기기는 '빼기 → 놓기' 2단계, 나머지는 1단계)
@@ -182,13 +258,15 @@ def to_bytes(image):
 
 # 11. 오류를 알기 쉬운 문장으로 보여 주기
 def show_error(e):
-    msg = str(e)
-    if "402" in msg:
-        st.error("허깅페이스 무료 크레딧을 다 썼어요. (402 Payment Required) 다른 토큰을 쓰거나 다음 달까지 기다려 주세요.")
-    elif "401" in msg:
+    kind = error_kind(e)
+    if kind == "limit":
+        st.error("요청이 너무 많아 잠시 막혔어요. (429 Rate Limit) 재시도와 대체 모델도 모두 막혔으니 1분쯤 뒤에 다시 눌러 주세요.")
+    elif kind == "credit":
+        st.error("허깅페이스 크레딧을 다 썼어요. (402 Payment Required) .env 에 예비 토큰 HF_TOKEN_2 를 넣거나 다음 달까지 기다려 주세요.")
+    elif kind == "auth":
         st.error("토큰이 올바르지 않아요. (401) .env 의 HF_TOKEN 을 확인해 주세요.")
     else:
-        st.error(f"오류가 났어요. 다시 시도해 주세요.\n\n{msg[:300]}")
+        st.error(f"오류가 났어요. 다시 시도해 주세요.\n\n{str(e)[:300]}")
 
 
 # 12. 컬러 팔레트 · 쇼핑 리스트 · 팁 그리기
@@ -382,9 +460,15 @@ if not HF_TOKEN:
 if "rooms" not in st.session_state:
     st.session_state.rooms = []   # 지금까지 만든 방 (최신이 앞)
 
+# 지난번에 대체 수단을 썼으면 한 번 알려 주기
+for note in st.session_state.pop("notices", []):
+    st.info(f"🔁 {note}")
+
 # 서버가 오래 응답이 없으면 끝없이 기다리지 않도록 timeout(초) 지정
-llm_client = InferenceClient(provider="auto", api_key=HF_TOKEN, timeout=90)
-image_client = InferenceClient(provider="fal-ai", api_key=HF_TOKEN, timeout=120)
+# 토큰마다 클라이언트를 만들어 둠 (예비 토큰이 있으면 대체 수단으로 사용)
+tokens = [t for t in (HF_TOKEN, HF_TOKEN_2) if t]
+llm_clients = [InferenceClient(provider="auto", api_key=t, timeout=90) for t in tokens]
+image_clients = [InferenceClient(provider="fal-ai", api_key=t, timeout=120) for t in tokens]
 
 with st.sidebar:
     st.header("🏡 내 방 설정")
@@ -402,10 +486,12 @@ if go:
     loader = st.empty()
     try:
         show_loading(loader, "꾸며진 내 방 상상하는 중", "📝 AI 디자이너가 인테리어 계획을 세우고 있어요 (1/2)", 0.3, 2)
-        plan = make_plan(llm_client, room, style, color, budget, wish)
+        plan = make_plan(llm_clients, room, style, color, budget, wish)
         show_loading(loader, "꾸며진 내 방 상상하는 중", f"🎨 「{html.escape(str(plan.get('title', '')))}」 상상도를 그리고 있어요 (2/2)", 1.3, 2, emoji="🎨")
-        image = image_client.text_to_image(plan["prompt_en"], model=IMAGE_MODELS[quality], width=1024, height=768)
+        image = make_image(image_clients, plan["prompt_en"], IMAGE_MODELS[quality])
         loader.empty()
+        for note in NOTICES:
+            st.info(f"🔁 {note}")
         st.session_state.rooms.insert(0, {
             "room": room, "style": style, "color": color, "budget": budget,
             "time": datetime.now().strftime("%H:%M:%S"),
@@ -436,7 +522,7 @@ else:
         try:
             last = [s for s in r["steps"] if s["image"] is not None][-1]["image"]
             show_loading(loader, "요청대로 내 방 고치는 중", "👀 AI가 지금 방을 보고 가구 위치를 파악하고 있어요", 0.3, 3, emoji="👀")
-            edit = make_edit(llm_client, r, request, last)
+            edit = make_edit(llm_clients, r, request, last)
             prompts = build_edit_steps(edit)
             step = {"label": f"수정 {len(r['steps'])}", "request": request, "reply": edit.get("reply", ""),
                     "understood": edit.get("understood", ""), "prompt": "\n\n".join(prompts),
@@ -445,12 +531,13 @@ else:
                 what = ["원래 자리에서 빼는 중", "새 자리에 놓는 중"][i] if len(prompts) == 2 else "그림을 고치는 중"
                 sub = f"🧭 {html.escape(step['understood'])}<br>🎨 {what} ({i + 1}/{len(prompts)})"
                 show_loading(loader, "요청대로 내 방 고치는 중", sub, 1 + i * 2 / len(prompts), 3, emoji="🎨")
-                last = image_client.image_to_image(last, prompt=p, model=EDIT_MODEL)
+                last = make_image(image_clients, p, EDIT_MODEL, image=last)
             if prompts:
                 step["image"], step["bytes"] = last, to_bytes(last)
                 if isinstance(edit.get("items"), list) and edit["items"]:
                     r["items"] = edit["items"]
             r["steps"].append(step)
+            st.session_state.notices = list(NOTICES)   # 다시 그린 뒤에도 보이도록 저장
             finished = True
         except Exception as e:
             finished = False
